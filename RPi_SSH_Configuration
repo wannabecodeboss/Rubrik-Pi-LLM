@@ -1,0 +1,83 @@
+import socket
+import ipaddress
+import os
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+PORT = 22
+TIMEOUT = 0.3
+MAX_WORKERS = 64
+HOST_ALIAS = "rpi"
+
+
+def get_local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def check_ssh(ip):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(TIMEOUT)
+    try:
+        s.connect((str(ip), PORT))
+        return str(ip)
+    except Exception:
+        return None
+    finally:
+        s.close()
+
+
+def update_ssh_config(new_ip):
+    ssh_config = os.path.expanduser("~/.ssh/config")
+
+    with open(ssh_config, "r") as f:
+        lines = f.readlines()
+
+    inside = False
+    for i, line in enumerate(lines):
+        if re.match(rf"^\s*Host\s+{HOST_ALIAS}\s*$", line):
+            inside = True
+            continue
+
+        if inside:
+            if re.match(r"^\s*Host\s+", line):
+                break
+            if re.match(r"^\s*HostName\s+", line):
+                lines[i] = f"    HostName {new_ip}\n"
+                break
+
+    with open(ssh_config, "w") as f:
+        f.writelines(lines)
+
+    print(f"[✓] SSH config updated: rpi → {new_ip}")
+
+
+def main():
+    local_ip = get_local_ip()
+    network = ipaddress.ip_network(local_ip + "/24", strict=False)
+
+    print(f"[i] Laptop IP : {local_ip}")
+    print(f"[i] Scanning  : {network}")
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = {executor.submit(check_ssh, ip): ip for ip in network.hosts()}
+
+        for future in as_completed(futures):
+            result = future.result()
+            if result:
+                print(f"[+] Raspberry Pi found at {result}")
+                update_ssh_config(result)
+                print("\nUse now:")
+                print("  ssh rpi")
+                sys.exit(0)
+
+    print("[-] Raspberry Pi not found")
+
+
+if __name__ == "__main__":
+    main()
